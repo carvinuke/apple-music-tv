@@ -14,6 +14,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -28,6 +29,9 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.input.key.Key
@@ -225,6 +229,78 @@ fun SectionHeader(title: String, modifier: Modifier = Modifier, onSeeAll: (() ->
 }
 
 /**
+ * A shelf title that opens the shelf's full page, like the clickable titles in desktop Apple Music:
+ * "Albums ›", and once focused it spells out "See All". The pill's inner padding is taken back out
+ * of the start margin so the title still lines up with plain [SectionHeader]s and the cards below.
+ */
+@Composable
+fun SectionLink(title: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    var focused by remember { mutableStateOf(false) }
+    val inset = 12.dp
+    AmClickBox(
+        onClick = onClick,
+        modifier = modifier.padding(start = 24.dp - inset, bottom = 2.dp)
+            .onFocusChanged { focused = it.isFocused }
+            .semantics { contentDescription = "$title, see all" },
+        shape = RoundedCornerShape(AmTokens.Radius.Pill),
+        focusedColor = AmTokens.Color.SurfaceGlassHi,
+    ) {
+        Row(
+            Modifier.padding(horizontal = inset, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Text(title, color = AmTokens.Color.TextPrimary, fontSize = AmTokens.Type.HeaderSize,
+                fontWeight = AmTokens.Type.HeaderWeight, maxLines = 1)
+            if (focused) Text("See All", color = AmTokens.Color.TextPrimary, fontSize = AmTokens.Type.SubtitleSize,
+                fontWeight = AmTokens.Type.TitleWeight, maxLines = 1)
+            Icon(Glyph.CHEVRON_RIGHT, size = 12.dp,
+                color = if (focused) AmTokens.Color.TextPrimary else AmTokens.Color.TextSecondary)
+        }
+    }
+}
+
+/**
+ * Puts focus on whatever [modifier] is attached to, once, as soon as it is really on screen. Asking
+ * after a fixed delay or number of frames loses the race on a slow box: lazy lists only create their
+ * items during layout, and a request made before that is silently dropped.
+ */
+class InitialFocus internal constructor() {
+    internal val requester = FocusRequester()
+    internal var placed by mutableStateOf(false)
+    val modifier: Modifier = Modifier.focusRequester(requester).onPlaced { placed = true }
+}
+
+@Composable
+fun rememberInitialFocus(): InitialFocus {
+    val focus = remember { InitialFocus() }
+    LaunchedEffect(focus.placed) { if (focus.placed) runCatching { focus.requester.requestFocus() } }
+    return focus
+}
+
+/** Round artist photo with the name centred underneath. Only the circle takes focus. */
+@Composable
+fun ArtistCircle(name: String, artworkUrl: String?, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        AmClickBox(
+            onClick = onClick,
+            shape = CircleShape,
+            containerColor = Color.Transparent, focusedColor = Color.Transparent,
+            focusedScale = 1.08f,
+        ) {
+            Box(Modifier.size(100.dp).clip(CircleShape).background(AmTokens.Color.Surface)) {
+                if (artworkUrl != null) AsyncImage(model = artworkUrl, contentDescription = null,
+                    contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(name, fontSize = AmTokens.Type.SubtitleSize, color = AmTokens.Color.TextPrimary,
+            maxLines = 2, overflow = TextOverflow.Ellipsis,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center, lineHeight = 14.sp)
+    }
+}
+
+/**
  * A horizontal shelf: [SectionHeader] over a [LazyRow] of items. Generic over the item type so a
  * caller passes its own list and a card composable — keeps this decoupled from the data layer.
  */
@@ -262,9 +338,12 @@ fun <T> SongGridRow(
     rows: Int = 3,
     columnWidth: Int = 360,
     onLongClick: (Int) -> Unit = {},
+    onSeeAll: (() -> Unit)? = null,
+    titleModifier: Modifier = Modifier,
 ) {
     Column(Modifier.fillMaxWidth()) {
-        SectionHeader(title, modifier = Modifier.padding(start = 24.dp, end = 24.dp))
+        if (onSeeAll != null) SectionLink(title, onSeeAll, titleModifier)
+        else SectionHeader(title, modifier = Modifier.padding(start = 24.dp, end = 24.dp))
         val columns = items.chunked(rows)
         // Responsive column width: fit 3 columns to the viewport (24dp side padding + 2 gaps) so the
         // last column isn't half-clipped off the right edge (that was the "cut off" Top Songs). Capped
@@ -333,7 +412,7 @@ val AmMinimalBringIntoViewSpec = object : androidx.compose.foundation.gestures.B
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SongCell(title: String, subtitle: String, artUrl: String?, onClick: () -> Unit, onLongClick: () -> Unit = {}) {
+internal fun SongCell(title: String, subtitle: String, artUrl: String?, onClick: () -> Unit, onLongClick: () -> Unit = {}) {
     // Foundation combinedClickable → tap + long-press work on touch, D-pad still works.
     var focused by remember { mutableStateOf(false) }
     Box(

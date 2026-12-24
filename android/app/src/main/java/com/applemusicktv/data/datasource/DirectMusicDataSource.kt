@@ -2,6 +2,7 @@ package com.applemusicktv.data.datasource
 
 import com.applemusicktv.data.model.SongInfo
 import com.applemusicktv.data.network.*
+import kotlinx.coroutines.ensureActive
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -55,18 +56,20 @@ class DirectMusicDataSource @Inject constructor(private val api: DirectAppleApi)
         }
     }
 
+    private var storefrontChecked = false
+
+    /** Search and see-all pages also run while the PC server is in charge, a mode that otherwise
+     *  never looks the storefront up, so resolve it once before the first such request. */
+    private suspend fun ensureStorefront() {
+        if (storefrontChecked) return
+        detectStorefront()
+        kotlin.coroutines.coroutineContext.ensureActive()   // a cancelled lookup doesn't count
+        storefrontChecked = true
+    }
+
     suspend fun search(term: String, limit: Int = 20): Result<SearchResponse> = runCatching {
-        val res = api.search(storefront, term, limit)
-        SearchResponse(
-            songs   = res.results.songs.data.map { it.toSongDto() },
-            albums  = res.results.albums.data.map { it.toAlbumDto() },
-            artists = res.results.artists.data.map { it.toArtistDto() },
-            // Apple Music's own editorial playlists (Sports: F1, etc.) first.
-            playlists = res.results.playlists.data
-                .sortedByDescending { it.attributes?.playlistType == "editorial" }
-                .map { it.toPlaylistDto() },
-            curators = searchCurators(term),
-        )
+        ensureStorefront()
+        AppleJson.search(api.search(storefront, term, limit))
     }
 
     // ── Editorial categories (curators + multirooms) — standalone parity ──────
@@ -98,44 +101,6 @@ class DirectMusicDataSource @Inject constructor(private val api: DirectAppleApi)
             releaseDate    = null,
         )
     }
-
-    /** Curators + multirooms, tagged by kind (multirooms first). Empty on any failure. */
-    suspend fun searchCurators(term: String): List<CuratorDto> = runCatching {
-        val res = api.edSearch(
-            storefront, term,
-            // editorial-items (multirooms) is only accepted alongside a broad type set.
-            types = "artists,albums,songs,playlists,curators,apple-curators,music-videos,stations,editorial-items",
-        )
-        val multirooms = mutableListOf<CuratorDto>()
-        val curators   = mutableListOf<CuratorDto>()
-        val seen = HashSet<String>()
-        val idRe = Regex("""multi-?room[s]?/(\d+)""")
-        for (group in res.results.values) for (item in group.data) {
-            val a = item.attributes ?: continue
-            when (item.type) {
-                "editorial-items" -> {
-                    if (a.link?.feature != "multirooms") continue
-                    val id = idRe.find(a.link.url ?: a.url ?: "")?.groupValues?.get(1) ?: continue
-                    if (!seen.add("mr$id")) continue
-                    multirooms += CuratorDto(
-                        id = id, name = a.editorialNotes?.name ?: a.name ?: "Unknown",
-                        kind = "multiroom", isApple = false,
-                        artworkUrl = resolveArt(a.editorialArtwork?.subscriptionCover?.url ?: a.editorialArtwork?.brandLogo?.url),
-                    )
-                }
-                "curators", "apple-curators" -> {
-                    if (!seen.add(item.id)) continue
-                    curators += CuratorDto(
-                        id = item.id, name = a.name ?: "Unknown",
-                        kind = if (item.type == "apple-curators") "apple-curator" else "curator",
-                        isApple = item.type == "apple-curators",
-                        artworkUrl = resolveArt(a.artwork?.url),
-                    )
-                }
-            }
-        }
-        multirooms + curators
-    }.getOrDefault(emptyList())
 
     // Genre/mood/decade grid — three editorial rooms of apple-curators. Mirrors the proxy.
     suspend fun getCategories(): List<CategorySectionDto> {
@@ -564,51 +529,7 @@ class DirectMusicDataSource @Inject constructor(private val api: DirectAppleApi)
         fun artwork(m: Map<*, *>?): String? =
             (m?.get("artwork") as? Map<*, *>)?.get("url") as? String
 
-        fun songs(key: String, forceType: String? = null): List<SongDto> =
-            ((views[key] as? Map<*, *>)?.get("data") as? List<*>)?.mapNotNull { e ->
-                val n = e as? Map<*, *> ?: return@mapNotNull null
-                val a = n["attributes"] as? Map<*, *> ?: return@mapNotNull null
-                SongDto(
-                    id = n["id"] as? String ?: return@mapNotNull null,
-                    type = forceType ?: (n["type"] as? String ?: "songs"),
-                    title = a["name"] as? String ?: "",
-                    artistName = a["artistName"] as? String ?: "",
-                    albumName = a["albumName"] as? String ?: "",
-                    durationMs = (a["durationInMillis"] as? Number)?.toLong() ?: 0L,
-                    artworkUrl = artwork(a),
-                    artworkBgColor = (a["artwork"] as? Map<*, *>)?.get("bgColor") as? String,
-                    previewUrl = ((a["previews"] as? List<*>)?.firstOrNull() as? Map<*, *>)
-                        ?.get("url") as? String,
-                    previewHlsUrl = null,
-                    trackNumber = (a["trackNumber"] as? Number)?.toInt(),
-                )
-            } ?: emptyList()
-
-        fun albums(key: String): List<AlbumDto> =
-            ((views[key] as? Map<*, *>)?.get("data") as? List<*>)?.mapNotNull { e ->
-                val n = e as? Map<*, *> ?: return@mapNotNull null
-                val a = n["attributes"] as? Map<*, *> ?: return@mapNotNull null
-                AlbumDto(
-                    id = n["id"] as? String ?: return@mapNotNull null,
-                    title = a["name"] as? String ?: "",
-                    artistName = a["artistName"] as? String ?: "",
-                    artworkUrl = artwork(a),
-                    artworkBgColor = (a["artwork"] as? Map<*, *>)?.get("bgColor") as? String,
-                    releaseDate = a["releaseDate"] as? String,
-                    trackCount = (a["trackCount"] as? Number)?.toInt() ?: 0,
-                )
-            } ?: emptyList()
-
-        val similar = ((views["similar-artists"] as? Map<*, *>)?.get("data") as? List<*>)
-            ?.mapNotNull { e ->
-                val n = e as? Map<*, *> ?: return@mapNotNull null
-                val a = n["attributes"] as? Map<*, *> ?: return@mapNotNull null
-                SimilarArtistDto(
-                    id = n["id"] as? String ?: return@mapNotNull null,
-                    name = a["name"] as? String ?: "",
-                    artworkUrl = artwork(a),
-                )
-            } ?: emptyList()
+        fun albums(key: String): List<AlbumDto> = AppleJson.items(views[key]).mapNotNull(AppleJson::album)
 
         // Apple editorial wide hero (editorialArtwork) — pick the widest flavour present.
         val ea = attrs["editorialArtwork"] as? Map<*, *>
@@ -646,14 +567,25 @@ class DirectMusicDataSource @Inject constructor(private val api: DirectAppleApi)
             origin = attrs["origin"] as? String,
             bornOrFormed = attrs["bornOrFormed"] as? String,
             artistBio = attrs["artistBio"] as? String,
-            topSongs = songs("top-songs"),
-            musicVideos = songs("top-music-videos", forceType = "music-videos"),
+            topSongs = AppleJson.items(views["top-songs"]).mapNotNull(AppleJson::song),
+            musicVideos = AppleJson.items(views["top-music-videos"]).mapNotNull(AppleJson::song),
             latestRelease = albums("latest-release").firstOrNull(),
             albums = albums("full-albums"),
+            singles = albums("singles"),
             featuredAlbums = albums("featured-albums"),
             playlists = albums("playlists"),
-            similarArtists = similar,
+            similarArtists = AppleJson.items(views["similar-artists"]).mapNotNull(AppleJson::artist)
+                .map { SimilarArtistDto(it.id, it.name, it.artworkUrl) },
         )
+    }
+
+    /** Raw resources of one artist-page section, plus the next page's offset (null at the end). */
+    suspend fun artistView(id: String, view: String, offset: Int): Result<Pair<List<Map<*, *>>, Int?>> = runCatching {
+        ensureStorefront()
+        val catId = (if (isLibraryId(id)) catalogIdForArtist(id) else id) ?: id
+        val raw = api.catalogArtistView(storefront, catId, view, offset = offset)
+        val items = AppleJson.items(raw)
+        items to (offset + items.size).takeIf { items.isNotEmpty() && raw["next"] != null }
     }
 
     suspend fun artistAlbums(id: String): Result<List<AlbumDto>> = runCatching {

@@ -36,10 +36,10 @@ artistRoutes.get("/:id/full", async (c) => {
   }
 
   try {
-    const views = "top-songs,latest-release,full-albums,featured-albums,similar-artists,top-music-videos,playlists"
+    const views = "top-songs,latest-release,full-albums,singles,featured-albums,similar-artists,top-music-videos,playlists"
     const url = `https://amp-api-edge.music.apple.com/v1/catalog/${sf}/artists/${id}` +
       `?views=${views}&extend=editorialNotes,artistBio,bornOrFormed,origin,editorialArtwork,editorialVideo` +
-      `&limit[artists:top-songs]=20&limit[artists:full-albums]=30&limit[artists:top-music-videos]=20&limit[artists:playlists]=15`
+      `&limit[artists:top-songs]=20&limit[artists:full-albums]=30&limit[artists:singles]=30&limit[artists:top-music-videos]=20&limit[artists:playlists]=15`
     const res = await axios.get(url, { headers })
     const artist = res.data?.data?.[0]
     if (!artist) return c.json({ error: "Artist not found" }, 404)
@@ -50,6 +50,7 @@ artistRoutes.get("/:id/full", async (c) => {
     const musicVideos = (v["top-music-videos"]?.data ?? []).map(normaliseSong)
     const latest   = (v["latest-release"]?.data ?? []).map(normaliseAlbum)
     const full     = (v["full-albums"]?.data ?? []).map(normaliseAlbum)
+    const singles  = (v["singles"]?.data ?? []).map(normaliseAlbum)
     const featured = (v["featured-albums"]?.data ?? []).map(normaliseAlbum)
     const similar  = (v["similar-artists"]?.data ?? []).map((s: any) => ({
       id: s.id,
@@ -113,6 +114,7 @@ artistRoutes.get("/:id/full", async (c) => {
       musicVideos,
       latestRelease: latest[0] ?? null,
       albums: full,
+      singles,
       featuredAlbums: featured,
       playlists,
       similarArtists: similar,

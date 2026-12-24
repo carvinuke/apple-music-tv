@@ -31,14 +31,15 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.tv.material3.*
 import com.applemusicktv.ui.components.AlbumCard
 import com.applemusicktv.ui.viewmodel.SearchViewModel
+import com.applemusicktv.data.model.Album
+import com.applemusicktv.data.model.Artist
+import com.applemusicktv.data.model.Song
 import com.applemusicktv.data.repository.Curator
+import com.applemusicktv.data.repository.SearchHit
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -197,110 +198,52 @@ fun SearchScreen(playerVm: PlayerViewModel, onAlbumClick: (String) -> Unit = {},
             state.isLoading -> Box(Modifier.fillMaxSize(), Alignment.Center) {
                 CircularProgressIndicator(color = Color(0xFFFA233B))
             }
-            state.results != null && (state.results!!.songs.isNotEmpty() || state.results!!.albums.isNotEmpty() || state.results!!.artists.isNotEmpty() || state.results!!.playlists.isNotEmpty() || state.results!!.curators.isNotEmpty()) -> {
+            state.results?.isEmpty == false -> {
                 val results = state.results!!
+                fun openPlaylist(pl: Album) = onPlaylistClick(pl.id, pl.title, pl.artworkUrl(500) ?: "")
                 androidx.compose.runtime.CompositionLocalProvider(
                     androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides com.applemusicktv.ui.components.AmCenteredBringIntoViewSpec,
                 ) {
                 LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(24.dp), contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 4.dp, bottom = 102.dp)) {
-                    // Top Results — the strongest hit of each kind up front, the way Apple Music leads
-                    // its search page. Editorial playlists first (what the user missed), then artist,
-                    // album and the #1 song, so the best match is one focus move away.
-                    item {
-                        Text("Top Results", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color.White, modifier = Modifier.padding(bottom = 10.dp))
-                        // contentPadding (not Modifier.padding) so a focused, scaled card can scroll
-                        // fully into view and its halo isn't sliced at the row edges.
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 12.dp)) {
-                            // Editorial category first — it's the strongest match for terms like
-                            // "formula 1" or "tomorrowland", and the one users can't find otherwise.
-                            items(results.curators.take(1), key = { "top-cu-${it.id}" }) { cur ->
-                                CuratorCard(cur, size = 150, onClick = { onCuratorClick(cur.id, cur.kind) })
-                            }
-                            items(results.playlists.take(2), key = { "top-pl-${it.id}" }) { pl ->
-                                AlbumCard(album = pl, size = 150, onClick = { onPlaylistClick(pl.id, pl.title, pl.artworkUrl(500) ?: "") })
-                            }
-                            results.artists.firstOrNull()?.let { artist ->
-                                item(key = "top-ar-${artist.id}") {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(150.dp)) {
-                                        com.applemusicktv.ui.components.AmClickBox(
-                                            onClick = { onArtistClick(artist.id) },
-                                            shape = RoundedCornerShape(50),
-                                            containerColor = Color(0xFF2A2A2A), focusedColor = Color(0xFF3A3A3A),
-                                            focusedScale = 1.06f,
-                                            modifier = Modifier.size(120.dp),
-                                        ) {
-                                            Box(Modifier.fillMaxSize()) {
-                                                if (artist.artworkUrl != null) AsyncImage(
-                                                    model = artist.artworkUrl.replace("{w}", "240").replace("{h}", "240").replace("{f}", "jpg"),
-                                                    contentDescription = artist.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
-                                                )
-                                            }
-                                        }
-                                        Spacer(Modifier.height(6.dp))
-                                        Text(artist.name, fontSize = 12.sp, color = Color.White, maxLines = 1)
-                                        Text("Artist", fontSize = 10.sp, color = Color(0xFF999999))
-                                    }
-                                }
-                            }
-                            items(results.albums.take(2), key = { "top-al-${it.id}" }) { album ->
-                                val isPlaylist = album.id.startsWith("pl.") || album.id.startsWith("p.")
-                                AlbumCard(album = album, size = 150, onClick = {
-                                    if (isPlaylist) onPlaylistClick(album.id, album.title, album.artworkUrl(500) ?: "") else onAlbumClick(album.id)
-                                })
-                            }
-                        }
-                    }
-                    if (results.curators.isNotEmpty()) {
-                        item {
-                            Text("Categories", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color.White, modifier = Modifier.padding(bottom = 10.dp))
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 12.dp)) {
-                                items(results.curators, key = { it.id }) { cur ->
-                                    CuratorCard(cur, onClick = { onCuratorClick(cur.id, cur.kind) })
+                    // Top Results — Apple's own mixed ranking, so the thing that was actually searched
+                    // for (song, album, artist, playlist…) is the first card.
+                    if (results.top.isNotEmpty()) item {
+                        SearchShelf("Top Results") {
+                            items(results.top, key = { "top-${it.key}" }) { hit ->
+                                when (hit) {
+                                    is SearchHit.SongHit -> AlbumCard(
+                                        album = hit.song.asCard(), size = 150,
+                                        onClick = {
+                                            // Queue the song list behind it, as pressing it under Songs would.
+                                            val idx = results.songs.indexOfFirst { it.id == hit.song.id }
+                                            if (idx >= 0) playerVm.playAlbum(results.songs, idx)
+                                            else playerVm.playAlbum(listOf(hit.song))
+                                        },
+                                        onLongClick = { menuSong = hit.song },
+                                    )
+                                    is SearchHit.AlbumHit -> AlbumCard(album = hit.album.labelled("Album"), size = 150,
+                                        onClick = { onAlbumClick(hit.album.id) })
+                                    is SearchHit.PlaylistHit -> AlbumCard(album = hit.playlist.labelled("Playlist"), size = 150,
+                                        onClick = { openPlaylist(hit.playlist) })
+                                    is SearchHit.ArtistHit -> SearchArtist(hit.artist, circle = 120, width = 150, caption = "Artist",
+                                        onClick = { onArtistClick(hit.artist.id) })
+                                    is SearchHit.CuratorHit -> CuratorCard(hit.curator, size = 150,
+                                        onClick = { onCuratorClick(hit.curator.id, hit.curator.kind) })
                                 }
                             }
                         }
                     }
-                    if (results.playlists.isNotEmpty()) {
-                        item {
-                            Text("Playlists", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color.White, modifier = Modifier.padding(bottom = 10.dp))
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 12.dp)) {
-                                items(results.playlists, key = { it.id }) { pl ->
-                                    AlbumCard(album = pl, size = 130, onClick = { onPlaylistClick(pl.id, pl.title, pl.artworkUrl(500) ?: "") })
-                                }
+                    if (results.artists.isNotEmpty()) item {
+                        SearchShelf("Artists") {
+                            items(results.artists, key = { it.id }) { artist ->
+                                SearchArtist(artist, circle = 80, width = 96, onClick = { onArtistClick(artist.id) })
                             }
                         }
                     }
-                    if (results.artists.isNotEmpty()) {
-                        item {
-                            Text("Artists", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color.White, modifier = Modifier.padding(bottom = 10.dp))
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 12.dp)) {
-                                items(results.artists, key = { it.id }) { artist ->
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        modifier = Modifier.width(96.dp),
-                                    ) {
-                                        com.applemusicktv.ui.components.AmClickBox(
-                                            onClick = { onArtistClick(artist.id) },
-                                            shape = RoundedCornerShape(50),
-                                            containerColor = Color(0xFF2A2A2A), focusedColor = Color(0xFF3A3A3A),
-                                            focusedScale = 1.08f,
-                                            modifier = Modifier.size(80.dp),
-                                        ) {
-                                            Box(Modifier.fillMaxSize()) {
-                                                if (artist.artworkUrl != null) {
-                                                    coil.compose.AsyncImage(
-                                                        model = artist.artworkUrl.replace("{w}", "160").replace("{h}", "160").replace("{f}", "jpg"),
-                                                        contentDescription = artist.name,
-                                                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                                                        modifier = Modifier.fillMaxSize(),
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        Spacer(Modifier.height(6.dp))
-                                        Text(artist.name, fontSize = 11.sp, color = Color.White, maxLines = 1, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                                    }
-                                }
+                    if (results.albums.isNotEmpty()) item {
+                        SearchShelf("Albums") {
+                            items(results.albums, key = { it.id }) { album ->
+                                AlbumCard(album = album, size = 130, onClick = { onAlbumClick(album.id) })
                             }
                         }
                     }
@@ -353,30 +296,40 @@ fun SearchScreen(playerVm: PlayerViewModel, onAlbumClick: (String) -> Unit = {},
                             }
                         }
                     }
-                    if (results.albums.isNotEmpty()) {
-                        item {
-                            Text("Albums", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color.White, modifier = Modifier.padding(bottom = 10.dp))
-                            LazyVerticalGrid(
-                                columns = GridCells.Fixed(7),
-                                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(20.dp),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                modifier = Modifier.height(300.dp),
-                            ) {
-                                items(results.albums, key = { it.id }) { album ->
-                                    val isPlaylist = album.id.startsWith("pl.") || album.id.startsWith("p.")
-                                    AlbumCard(album = album, size = 110, onClick = {
-                                        if (isPlaylist) onPlaylistClick(album.id, album.title, album.artworkUrl(500) ?: "")
-                                        else onAlbumClick(album.id)
-                                    })
-                                }
+                    if (results.playlists.isNotEmpty()) item {
+                        SearchShelf("Playlists") {
+                            items(results.playlists, key = { it.id }) { pl ->
+                                AlbumCard(album = pl, size = 130, onClick = { openPlaylist(pl) })
+                            }
+                        }
+                    }
+                    if (results.curators.isNotEmpty()) item {
+                        SearchShelf("Categories") {
+                            items(results.curators, key = { "${it.kind}-${it.id}" }) { cur ->
+                                CuratorCard(cur, onClick = { onCuratorClick(cur.id, cur.kind) })
                             }
                         }
                     }
                 }
                 }
             }
-            state.query.length < 2 -> {
+            state.error != null -> Column(
+                Modifier.fillMaxSize(), Arrangement.Center, Alignment.CenterHorizontally,
+            ) {
+                Text("Couldn't reach Apple Music.", color = Color(0xFF999999), fontSize = 16.sp)
+                Spacer(Modifier.height(14.dp))
+                com.applemusicktv.ui.components.AmClickBox(
+                    onClick = vm::retry, shape = RoundedCornerShape(50),
+                    containerColor = Color(0xFF2A2A2C), focusedColor = Color(0xFFFA233B),
+                ) {
+                    Text("Try Again", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color.White,
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp))
+                }
+            }
+            state.results != null -> Box(Modifier.fillMaxSize(), Alignment.Center) {
+                Text("No results for “${state.query.trim()}”", color = Color(0xFF999999), fontSize = 16.sp)
+            }
+            state.query.trim().length < 2 -> {
                 // Category tiles + recents when not searching
                 if (state.categories.isNotEmpty() || recents.isNotEmpty()) {
                     androidx.compose.runtime.CompositionLocalProvider(
@@ -462,6 +415,56 @@ fun SearchScreen(playerVm: PlayerViewModel, onAlbumClick: (String) -> Unit = {},
             }
         }
     }
+}
+
+/** A titled horizontal row of search results. */
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun SearchShelf(title: String, content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
+    Column {
+        Text(title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color.White, modifier = Modifier.padding(bottom = 10.dp))
+        // contentPadding (not Modifier.padding) so a focused, scaled card can scroll fully into view
+        // and its halo isn't sliced at the row edges.
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 12.dp), content = content)
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun SearchArtist(artist: Artist, circle: Int, width: Int, caption: String? = null, onClick: () -> Unit) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(width.dp)) {
+        com.applemusicktv.ui.components.AmClickBox(
+            onClick = onClick,
+            shape = RoundedCornerShape(50),
+            containerColor = Color(0xFF2A2A2A), focusedColor = Color(0xFF3A3A3A),
+            focusedScale = 1.07f,
+            modifier = Modifier.size(circle.dp),
+        ) {
+            if (artist.artworkUrl != null) AsyncImage(
+                model = artist.artworkUrl(circle * 2), contentDescription = artist.name,
+                contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(artist.name, fontSize = if (caption != null) 12.sp else 11.sp, color = Color.White, maxLines = 1,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        if (caption != null) Text(caption, fontSize = 10.sp, color = Color(0xFF999999))
+    }
+}
+
+/** Top Results mixes types, so its cards say what they are: "Album · Mac DeMarco". */
+private fun Album.labelled(kind: String) = copy(artistName = if (artistName.isBlank()) kind else "$kind · $artistName")
+
+private fun Song.asCard() = Album(
+    id = id, title = title, artistName = artistName, artworkUrl = artworkUrl, type = type,
+).labelled(if (isMusicVideo) "Video" else "Song")
+
+private val SearchHit.key: String get() = when (this) {
+    is SearchHit.SongHit     -> song.id
+    is SearchHit.AlbumHit    -> album.id
+    is SearchHit.PlaylistHit -> playlist.id
+    is SearchHit.ArtistHit   -> artist.id
+    is SearchHit.CuratorHit  -> "${curator.kind}-${curator.id}"
 }
 
 /** A full-width "More to Explore" pill: label left, chevron right — opens an editorial room. */

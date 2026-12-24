@@ -3,6 +3,20 @@
 All notable user-facing changes, newest first. Versions match the
 [GitHub releases](https://github.com/JObersi10/apple-music-tv/releases).
 
+## [Unreleased]
+
+### Added
+- **See all on artist pages** — every shelf title (Top Songs, Music Videos, Albums, Singles & EPs,
+  Featured, Playlists, Similar Artists) opens a page with everything in it.
+- **Singles & EPs** shelf on artist pages.
+- New app icon and TV banner.
+
+### Fixed
+- **Search finds what you typed** — it now uses the same ranking as Apple's own web player, and Top
+  Results shows Apple's best match first, whatever its type. Songs and albums come before playlists.
+- A failed search no longer leaves the previous results on screen, and repeating a search after
+  clearing the box works.
+
 ## [2.0] — 2026-12-13
 
 The big release since 1.2 — radio, a new lyrics engine, Sing, AutoMix, and a large

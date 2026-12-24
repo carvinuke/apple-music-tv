@@ -488,6 +488,25 @@ fun AppShell(modifier: Modifier = Modifier) {
                 com.applemusicktv.ui.screens.ArtistDetailScreenV2(
                     playerVm = playerVm, onAlbumClick = onAlbum, onArtistClick = onArtist,
                     onPlaylistClick = { id, name, art -> navController.navigate(Screen.PlaylistDetail.route(id, name, art)) },
+                    onSeeAll = { section, artistName ->
+                        val artistId = it.arguments?.getString("artistId") ?: ""
+                        navController.navigate(Screen.ArtistSection.route(artistId, section.view, artistName))
+                    },
+                )
+            }
+            composable(
+                route     = Screen.ArtistSection.route,
+                arguments = listOf(
+                    navArgument("artistId")   { type = NavType.StringType },
+                    navArgument("view")       { type = NavType.StringType },
+                    navArgument("artistName") { type = NavType.StringType },
+                ),
+            ) {
+                ArtistSectionScreen(
+                    playerVm        = playerVm,
+                    onAlbumClick    = { id -> navController.navigate(Screen.AlbumDetail.route(id)) },
+                    onArtistClick   = { id -> navController.navigate(Screen.ArtistDetail.route(id)) },
+                    onPlaylistClick = { id, name, art -> navController.navigate(Screen.PlaylistDetail.route(id, name, art)) },
                 )
             }
             composable(

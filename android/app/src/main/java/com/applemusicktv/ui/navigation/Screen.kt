@@ -14,6 +14,11 @@ sealed class Screen(val route: String) {
     object ArtistDetail   : Screen("artist/{artistId}") {
         fun route(id: String) = "artist/$id"
     }
+    /** Everything in one shelf of the artist page. Args are Uri-encoded; navigation decodes them. */
+    object ArtistSection  : Screen("artist/{artistId}/section/{view}/{artistName}") {
+        fun route(id: String, view: String, artistName: String) =
+            "artist/$id/section/$view/${android.net.Uri.encode(artistName.ifBlank { " " })}"
+    }
     object Category       : Screen("category/{categoryId}") {
         fun route(id: String) = "category/$id"
     }

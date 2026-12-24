@@ -135,6 +135,7 @@ data class ArtistFullDto(
     val musicVideos:    List<SongDto>         = emptyList(),
     val latestRelease:  AlbumDto?             = null,
     val albums:         List<AlbumDto>        = emptyList(),
+    val singles:        List<AlbumDto>        = emptyList(),
     val featuredAlbums: List<AlbumDto>        = emptyList(),
     val playlists:      List<AlbumDto>        = emptyList(),
     val similarArtists: List<SimilarArtistDto> = emptyList(),
@@ -165,8 +166,19 @@ data class CuratorDto(
     val artworkUrl: String? = null,
 )
 
+/** One mixed-type entry of Apple's ranked "Top Results"; exactly one field is set. */
+@JsonClass(generateAdapter = true)
+data class SearchHitDto(
+    val song:     SongDto?     = null,
+    val album:    AlbumDto?    = null,
+    val artist:   ArtistDto?   = null,
+    val playlist: PlaylistDto? = null,
+    val curator:  CuratorDto?  = null,
+)
+
 @JsonClass(generateAdapter = true)
 data class SearchResponse(
+    val top:       List<SearchHitDto> = emptyList(),
     val songs:     List<SongDto>     = emptyList(),
     val albums:    List<AlbumDto>    = emptyList(),
     val artists:   List<ArtistDto>   = emptyList(),

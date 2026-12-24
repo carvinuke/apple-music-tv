@@ -80,19 +80,27 @@ Library IDs cannot be used on catalog endpoints and vice versa. Always branch on
 GET /v1/catalog/{sf}/search
   params:
     term: string
-    types: "songs,albums,artists,playlists"   ← comma-separated
+    types: "artists,albums,songs,playlists,curators,apple-curators,music-videos,stations,editorial-items"
+    with: "serverBubbles,topResults"   ← required for relevant results, see below
+    platform: "web"                    ← required when types includes editorial-items
     limit: 20
   headers: Authorization only (no MUT needed)
 ```
+
+**`with=serverBubbles` matters.** Without it Apple answers from a weaker legacy ranking that can leave
+out the obvious match (searching "blinding lights" omits The Weeknd's song and returns no artists or
+playlists). It also changes the group keys from plural to singular and adds `top`, a mixed-type list in
+Apple's own order.
 
 Response shape:
 ```json
 {
   "results": {
-    "songs":     { "data": [ ...songObjects ] },
-    "albums":    { "data": [ ...albumObjects ] },
-    "artists":   { "data": [ ...artistObjects ] },
-    "playlists": { "data": [ ...playlistObjects ] }
+    "top":      { "data": [ ...mixed songs / albums / artists / playlists / ... ] },
+    "song":     { "data": [ ...songObjects ] },
+    "album":    { "data": [ ...albumObjects ] },
+    "artist":   { "data": [ ...artistObjects ] },
+    "playlist": { "data": [ ...playlistObjects ] }
   }
 }
 ```
@@ -232,7 +240,7 @@ GET /v1/catalog/{sf}/artists/{id}
 ```
 GET /v1/catalog/{sf}/artists/{id}
   params:
-    views: top-songs,latest-release,full-albums,featured-albums,similar-artists
+    views: top-songs,latest-release,full-albums,singles,featured-albums,similar-artists
     extend: editorialNotes
     limit[artists:top-songs]: 20
     limit[artists:full-albums]: 30
@@ -247,6 +255,15 @@ artist.views["full-albums"].data      → albumObjects[]
 artist.views["featured-albums"].data  → albumObjects[]
 artist.views["similar-artists"].data  → artistObjects[]
 artist.attributes.editorialNotes.standard → bio text
+```
+
+### One artist section in full ("see all")
+
+The artist page above carries only the first 10 items of each view. The whole list:
+
+```
+GET /v1/catalog/{sf}/artists/{id}/view/{view}
+  params: limit=100, offset=0     ← keep paging while the response has `next`; past the end is a 404
 ```
 
 ### Library artist (id starts with `r.`)

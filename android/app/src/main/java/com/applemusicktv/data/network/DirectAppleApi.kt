@@ -117,17 +117,6 @@ data class AppleList<T>(
     val next: String? = null,
 )
 
-@JsonClass(generateAdapter = true)
-data class AppleSearchResults(
-    val songs: AppleList<AppleItem<AppleSongAttrs>> = AppleList(),
-    val albums: AppleList<AppleItem<AppleAlbumAttrs>> = AppleList(),
-    val artists: AppleList<AppleItem<AppleArtistAttrs>> = AppleList(),
-    val playlists: AppleList<AppleItem<ApplePlaylistAttrs>> = AppleList(),
-)
-
-@JsonClass(generateAdapter = true)
-data class AppleSearchResponse(val results: AppleSearchResults = AppleSearchResults())
-
 // ── Normalizers → existing ProxyApi DTOs ─────────────────────────────────
 
 fun AppleItem<AppleSongAttrs>.toSongDto() = SongDto(
@@ -207,13 +196,23 @@ data class PlayAsset(
 
 interface DirectAppleApi {
 
+    /**
+     * The search Apple's own web player runs. `with=serverBubbles` is what makes it relevant: without
+     * it Apple answers from a much weaker legacy ranking that can omit the obvious match altogether
+     * (e.g. "blinding lights" came back without The Weeknd's song, or any artist or playlist).
+     * `editorial-items` needs both `platform` and a broad type list, otherwise the request 400s.
+     */
     @GET("v1/catalog/{sf}/search")
     suspend fun search(
         @Path("sf") storefront: String,
         @Query("term") term: String,
         @Query("limit") limit: Int = 20,
-        @Query("types") types: String = "songs,albums,artists,playlists",
-    ): AppleSearchResponse
+        @Query("types") types: String =
+            "artists,albums,songs,playlists,curators,apple-curators,music-videos,stations,editorial-items",
+        @Query("with") with: String = "serverBubbles,topResults",
+        @Query("platform") platform: String = "web",
+        @Query("l") l: String = "en-US",
+    ): Map<String, Any>
 
     @GET("v1/me/library/songs")
     suspend fun librarySongs(
@@ -393,8 +392,18 @@ interface DirectAppleApi {
         @Path("sf") storefront: String,
         @Path("id") id: String,
         @Query("views") views: String =
-            "top-songs,latest-release,full-albums,featured-albums,similar-artists,top-music-videos,playlists",
+            "top-songs,latest-release,full-albums,singles,featured-albums,similar-artists,top-music-videos,playlists",
         @Query("extend") extend: String = "editorialArtwork,editorialVideo,artistBio,bornOrFormed,origin",
+    ): Map<String, Any>
+
+    /** One artist-page section in full (the artist request itself only carries its first 10 items). */
+    @GET("v1/catalog/{sf}/artists/{id}/view/{view}")
+    suspend fun catalogArtistView(
+        @Path("sf") storefront: String,
+        @Path("id") id: String,
+        @Path("view") view: String,
+        @Query("limit") limit: Int = 100,
+        @Query("offset") offset: Int = 0,
     ): Map<String, Any>
 
     @GET("v1/catalog/{sf}/artists/{id}/albums")
@@ -510,17 +519,6 @@ interface DirectAppleApi {
     ): AppleList<AppleItem<AppleGenreAttrs>>
 
     // ── Editorial categories: curators + multirooms (standalone parity) ───────
-    @GET("v1/catalog/{sf}/search")
-    suspend fun edSearch(
-        @Path("sf") storefront: String,
-        @Query("term") term: String,
-        @Query("types") types: String,
-        @Query("with") with: String = "serverBubbles,topResults",
-        @Query("limit") limit: Int = 6,
-        @Query("platform") platform: String = "web",
-        @Query("l") l: String = "en-US",
-    ): EdSearchResponse
-
     @GET("v1/catalog/{sf}/{kind}/{id}")
     suspend fun edCurator(
         @Path("sf") storefront: String,
@@ -619,9 +617,6 @@ data class EdItem(
 
 @JsonClass(generateAdapter = true)
 data class EdListRel(val data: List<EdItem> = emptyList())
-
-@JsonClass(generateAdapter = true)
-data class EdSearchResponse(val results: Map<String, EdListRel> = emptyMap())
 
 @JsonClass(generateAdapter = true)
 data class EdDataResponse(val data: List<EdItem> = emptyList())

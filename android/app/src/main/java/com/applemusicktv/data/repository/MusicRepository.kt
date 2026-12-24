@@ -2,13 +2,18 @@ package com.applemusicktv.data.repository
 
 import com.applemusicktv.data.model.Album
 import com.applemusicktv.data.model.Artist
+import com.applemusicktv.data.model.ArtistSection
+import com.applemusicktv.data.model.ArtistSectionPage
 import com.applemusicktv.data.model.Song
 import com.applemusicktv.data.model.SongInfo
 import com.applemusicktv.data.MutPreferences
 import com.applemusicktv.data.ServerPreferences
+import com.applemusicktv.data.datasource.AppleJson
 import com.applemusicktv.data.datasource.DirectLyricsSource
 import com.applemusicktv.data.datasource.DirectMusicDataSource
 import com.applemusicktv.data.network.*
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import retrofit2.HttpException
@@ -30,13 +35,28 @@ data class CategoryGroup(val title: String, val items: List<Curator>)
 /** Animated-artwork URLs for a song: [square] (1:1, default) and [tall] (portrait, lock-screen). */
 data class MotionUrls(val square: String?, val tall: String?)
 
+/** One entry of the mixed "Top Results" row, in Apple's ranking. */
+sealed interface SearchHit {
+    data class SongHit(val song: Song)            : SearchHit
+    data class AlbumHit(val album: Album)         : SearchHit
+    data class PlaylistHit(val playlist: Album)   : SearchHit
+    data class ArtistHit(val artist: Artist)      : SearchHit
+    data class CuratorHit(val curator: Curator)   : SearchHit
+}
+
 data class SearchResults(
+    val top:       List<SearchHit> = emptyList(),
     val songs:     List<Song>    = emptyList(),
     val albums:    List<Album>   = emptyList(),
     val artists:   List<Artist>  = emptyList(),
     val playlists: List<Album>   = emptyList(),
     val curators:  List<Curator> = emptyList(),
-)
+) {
+    val isEmpty: Boolean get() = top.isEmpty() && songs.isEmpty() && albums.isEmpty() &&
+        artists.isEmpty() && playlists.isEmpty() && curators.isEmpty()
+}
+
+private const val MAX_TOP_RESULTS = 12
 
 @Singleton
 class MusicRepository @Inject constructor(
@@ -81,27 +101,40 @@ class MusicRepository @Inject constructor(
         }
 
     // ── Catalog ───────────────────────────────────────────────────────────
+    /**
+     * Catalog search. Goes straight to Apple even when the PC server is up, since the server's search
+     * uses Apple's weaker legacy ranking; the server is only the fallback if Apple can't be reached.
+     */
     suspend fun search(term: String, limit: Int = 20): Result<SearchResults> {
-        if (!useProxy) {
-            return direct.search(term, limit).map { r ->
-                SearchResults(songs = r.songs.map(::songFromDto), albums = r.albums.map(::albumFromDto), artists = r.artists.map(::artistFromDto),
-                    playlists = r.playlists.map(::playlistToAlbum).filter { it.id.startsWith("pl.") },
-                    curators = r.curators.map { Curator(it.id, it.name, it.kind, it.isApple, it.artworkUrl) })
-            }
+        val result = direct.search(term, limit)
+        currentCoroutineContext().ensureActive()   // superseded by a newer query: don't try the fallback
+        if (result.isFailure && useProxy) {
+            val viaProxy = apiCall { api.search(term, limit) }
+            if (viaProxy.isSuccess) return viaProxy.map(::searchResults)
         }
-        return runCatching {
-            val res = api.search(term, limit)
-            // The proxy backend often doesn't surface catalog playlists — fall back to a
-            // direct Apple catalog search for them so the Playlists row still populates.
-            // Keep only Apple editorial/curated playlists (catalog id `pl.`); drop personal
-            // user playlists (`p.`), which aren't what a catalog search is meant to show.
-            val playlists = (res.playlists.map(::playlistToAlbum).ifEmpty {
-                runCatching { direct.search(term, limit).getOrNull()?.playlists?.map(::playlistToAlbum) }
-                    .getOrNull().orEmpty()
-            }).filter { it.id.startsWith("pl.") }
-            val curators = res.curators.map { Curator(it.id, it.name, it.kind, it.isApple, it.artworkUrl) }
-            SearchResults(songs = res.songs.map(::songFromDto), albums = res.albums.map(::albumFromDto), artists = res.artists.map(::artistFromDto), playlists = playlists, curators = curators)
+        return result.map(::searchResults)
+    }
+
+    private fun searchResults(r: SearchResponse): SearchResults {
+        // Catalog playlists only (`pl.`); personal `p.` ones aren't what a catalog search should show.
+        fun catalog(p: PlaylistDto) = p.id.startsWith("pl.")
+        fun curator(c: CuratorDto) = Curator(c.id, c.name, c.kind, c.isApple, c.artworkUrl)
+        val songs     = r.songs.map(::songFromDto)
+        val albums    = r.albums.map(::albumFromDto)
+        val artists   = r.artists.map(::artistFromDto)
+        val playlists = r.playlists.filter(::catalog).map(::playlistToAlbum)
+        val top = r.top.mapNotNull { h ->
+            h.song?.let { SearchHit.SongHit(songFromDto(it)) }
+                ?: h.album?.let { SearchHit.AlbumHit(albumFromDto(it)) }
+                ?: h.artist?.let { SearchHit.ArtistHit(artistFromDto(it)) }
+                ?: h.playlist?.takeIf(::catalog)?.let { SearchHit.PlaylistHit(playlistToAlbum(it)) }
+                ?: h.curator?.let { SearchHit.CuratorHit(curator(it)) }
+        }.ifEmpty {
+            // The PC server doesn't return Apple's ranking; lead with the best hit of each kind.
+            artists.take(1).map(SearchHit::ArtistHit) + songs.take(2).map(SearchHit::SongHit) +
+                albums.take(2).map(SearchHit::AlbumHit) + playlists.take(1).map(SearchHit::PlaylistHit)
         }
+        return SearchResults(top.take(MAX_TOP_RESULTS), songs, albums, artists, playlists, r.curators.map(::curator))
     }
 
     suspend fun getStationTracks(id: String) =
@@ -178,6 +211,20 @@ class MusicRepository @Inject constructor(
     suspend fun getArtistFull(id: String) =
         if (!useProxy) direct.artistFull(id)
         else apiCall { api.getArtistFull(id) }
+
+    /** One page of an artist-page section. Always direct: it's plain catalog data, and going direct
+     *  means it doesn't depend on which version of the PC server is running. */
+    suspend fun getArtistSection(id: String, section: ArtistSection, offset: Int = 0): Result<ArtistSectionPage> =
+        direct.artistView(id, section.view, offset).map { (items, next) ->
+            when (section) {
+                ArtistSection.TOP_SONGS, ArtistSection.MUSIC_VIDEOS ->
+                    ArtistSectionPage(songs = items.mapNotNull(AppleJson::song).map(::songFromDto), nextOffset = next)
+                ArtistSection.SIMILAR_ARTISTS ->
+                    ArtistSectionPage(artists = items.mapNotNull(AppleJson::artist).map(::artistFromDto), nextOffset = next)
+                else ->
+                    ArtistSectionPage(albums = items.mapNotNull(AppleJson::album).map(::albumFromDto), nextOffset = next)
+            }
+        }
 
     suspend fun getArtistAlbums(id: String) =
         if (!useProxy) direct.artistAlbums(id).map { it.map(::albumFromDto) }

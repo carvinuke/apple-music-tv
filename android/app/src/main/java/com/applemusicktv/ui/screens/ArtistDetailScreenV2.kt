@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,9 +44,13 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.tv.material3.*
 import coil.compose.AsyncImage
 import com.applemusicktv.data.model.Album
+import com.applemusicktv.data.model.ArtistSection
 import com.applemusicktv.data.model.Song
 import com.applemusicktv.ui.components.AmCard
+import com.applemusicktv.ui.components.ArtistCircle
 import com.applemusicktv.ui.components.SectionHeader
+import com.applemusicktv.ui.components.SectionLink
+import com.applemusicktv.ui.components.rememberInitialFocus
 import com.applemusicktv.ui.theme.AmTokens
 import com.applemusicktv.ui.viewmodel.ArtistDetailViewModel
 import com.applemusicktv.ui.viewmodel.PlayerViewModel
@@ -65,6 +70,8 @@ fun ArtistDetailScreenV2(
     onAlbumClick: (String) -> Unit,
     onArtistClick: (String) -> Unit,
     onPlaylistClick: (id: String, name: String, artworkUrl: String) -> Unit = { _, _, _ -> },
+    /** A shelf's title was pressed: open everything in it. */
+    onSeeAll: (section: ArtistSection, artistName: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val vm: ArtistDetailViewModel = hiltViewModel()
@@ -83,6 +90,12 @@ fun ArtistDetailScreenV2(
         return
     }
 
+    // Coming back from a section's page puts the cursor back on the title it was opened from.
+    var openedSection by rememberSaveable { mutableStateOf<ArtistSection?>(null) }
+    val returnTo = remember { openedSection }
+    val returnFocus = rememberInitialFocus()
+    val seeAll: (ArtistSection) -> Unit = { openedSection = it; onSeeAll(it, state.name) }
+    fun titleModifier(section: ArtistSection) = if (section == returnTo) returnFocus.modifier else Modifier
     var showAbout by remember { mutableStateOf(false) }
     var menuSong by remember { mutableStateOf<Song?>(null) }
     var addToSong by remember { mutableStateOf<Song?>(null) }
@@ -323,12 +336,14 @@ fun ArtistDetailScreenV2(
                     artUrl = { it.artworkUrl(96) },
                     onClick = { idx -> playerVm.playAlbum(state.topSongs, idx) },
                     onLongClick = { idx -> menuSong = state.topSongs.getOrNull(idx) },
+                    onSeeAll = { seeAll(ArtistSection.TOP_SONGS) },
+                    titleModifier = titleModifier(ArtistSection.TOP_SONGS),
                 )
             }
         }
 
         if (state.musicVideos.isNotEmpty()) {
-            item { HeaderV2("Music Videos") }
+            item { HeaderV2(ArtistSection.MUSIC_VIDEOS, seeAll, titleModifier(ArtistSection.MUSIC_VIDEOS)) }
             item {
                 LazyRow(contentPadding = PaddingValues(start = 24.dp, top = 10.dp, end = 24.dp, bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     items(state.musicVideos.size) { i ->
@@ -366,16 +381,20 @@ fun ArtistDetailScreenV2(
         }
 
         if (state.albums.isNotEmpty()) {
-            item { HeaderV2("Albums") }
+            item { HeaderV2(ArtistSection.ALBUMS, seeAll, titleModifier(ArtistSection.ALBUMS)) }
             item { AlbumRowV2(state.albums, onAlbumClick) }
         }
+        if (state.singles.isNotEmpty()) {
+            item { HeaderV2(ArtistSection.SINGLES, seeAll, titleModifier(ArtistSection.SINGLES)) }
+            item { AlbumRowV2(state.singles, onAlbumClick) }
+        }
         if (state.featuredAlbums.isNotEmpty()) {
-            item { HeaderV2("Featured") }
+            item { HeaderV2(ArtistSection.FEATURED, seeAll, titleModifier(ArtistSection.FEATURED)) }
             item { AlbumRowV2(state.featuredAlbums, onAlbumClick) }
         }
         // Artist playlists (Essentials, Deep Cuts, etc.).
         if (state.playlists.isNotEmpty()) {
-            item { HeaderV2("Playlists") }
+            item { HeaderV2(ArtistSection.PLAYLISTS, seeAll, titleModifier(ArtistSection.PLAYLISTS)) }
             item {
                 LazyRow(contentPadding = PaddingValues(start = 24.dp, top = 10.dp, end = 24.dp, bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(AmTokens.Space.md)) {
                     items(state.playlists, key = { it.id }) { pl ->
@@ -423,30 +442,16 @@ fun ArtistDetailScreenV2(
         }
 
         if (state.similarArtists.isNotEmpty()) {
-            item { HeaderV2("Similar Artists") }
+            item { HeaderV2(ArtistSection.SIMILAR_ARTISTS, seeAll, titleModifier(ArtistSection.SIMILAR_ARTISTS)) }
             item {
                 LazyRow(contentPadding = PaddingValues(start = 24.dp, top = 6.dp, end = 24.dp, bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(state.similarArtists, key = { it.id }) { a ->
-                        // Circle-only focus (scale the image + white ring, no boxy dark halo). Name sits
-                        // below the circle in a wide column, 2 lines, centred — so it never clips mid-word.
-                        Column(Modifier.width(120.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            com.applemusicktv.ui.components.AmClickBox(
-                                onClick = { onArtistClick(a.id) },
-                                shape = CircleShape,
-                                containerColor = Color.Transparent, focusedColor = Color.Transparent,
-                                focusedScale = 1.08f,
-                            ) {
-                                Box(Modifier.size(100.dp).clip(CircleShape).background(AmTokens.Color.Surface)) {
-                                    if (a.artworkUrl != null) AsyncImage(
-                                        model = a.artworkUrl.replace("{w}", "220").replace("{h}", "220").replace("{f}", "jpg"),
-                                        contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                                }
-                            }
-                            Spacer(Modifier.height(8.dp))
-                            Text(a.name, fontSize = AmTokens.Type.SubtitleSize, color = AmTokens.Color.TextPrimary,
-                                maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center, lineHeight = 14.sp)
-                        }
+                        ArtistCircle(
+                            name = a.name,
+                            artworkUrl = a.artworkUrl?.replace("{w}", "220")?.replace("{h}", "220")?.replace("{f}", "jpg"),
+                            onClick = { onArtistClick(a.id) },
+                            modifier = Modifier.width(120.dp),
+                        )
                     }
                 }
             }
@@ -536,6 +541,12 @@ private fun ArtistMenuItem(label: String, modifier: Modifier = Modifier, onClick
 @Composable
 private fun HeaderV2(title: String) {
     SectionHeader(title, modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 22.dp))
+}
+
+/** A shelf title that opens the whole section. */
+@Composable
+private fun HeaderV2(section: ArtistSection, onSeeAll: (ArtistSection) -> Unit, modifier: Modifier) {
+    SectionLink(section.title, onClick = { onSeeAll(section) }, modifier = modifier.padding(top = 18.dp))
 }
 
 /** Apple's artistBio ships with HTML (<i>, <b>, <br>, entities). Strip tags + decode common
